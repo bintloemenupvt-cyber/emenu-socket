@@ -3,6 +3,9 @@
  * 
  * Uses RS256 asymmetric JWT (matches PosApi.php Authtoken library).
  * Public key loaded from ./keys/public.pem
+ * 
+ * UPDATED: Added internal secret bypass for staff connections
+ * (temporary while Authtoken.php is being fixed - see TODO in app)
  */
 
 import jwt from 'jsonwebtoken';
@@ -100,7 +103,14 @@ export function requireInternalSecret(req, res, next) {
 // ============================================================================
 
 export function socketAuthMiddleware(socket, next) {
-  const { token, connectionType, sessionCode, clientId } = socket.handshake.auth || {};
+  const { 
+    token, 
+    connectionType, 
+    sessionCode, 
+    clientId, 
+    staffId,        // NEW: for internal-secret bypass
+    sharedSecret,   // NEW: for internal-secret bypass
+  } = socket.handshake.auth || {};
   
   // -------- Anonymous customer (no JWT) --------
   if (connectionType === 'customer') {
@@ -113,6 +123,32 @@ export function socketAuthMiddleware(socket, next) {
       clientId: parseInt(clientId, 10),
       authenticated: false,
     };
+    return next();
+  }
+  
+  // -------- NEW: Internal Secret Bypass --------
+  // Allows staff/pos/kitchen connections without JWT, using shared secret + identity claims.
+  // 
+  // ⚠️ TEMPORARY: This is a workaround while Authtoken.php is being fixed (TODO #4).
+  // Once JWT properly includes client_id, remove this block to enforce JWT-only auth.
+  // 
+  // Security trade-off: sharedSecret will be in mobile app code. APK extraction can expose it.
+  // Acceptable for test environment with private repo. NOT acceptable for production with public APK.
+  // 
+  // Required fields: connectionType, sharedSecret, clientId, staffId
+  if (sharedSecret && sharedSecret === config.internalSecret && clientId && staffId) {
+    socket.data = {
+      type: connectionType || 'staff',
+      staffId: parseInt(staffId, 10),
+      clientId: parseInt(clientId, 10),
+      authenticated: true,
+      authMethod: 'internal_secret',
+    };
+    logger.info('Socket authenticated via internal secret bypass', {
+      type: socket.data.type,
+      staffId: socket.data.staffId,
+      clientId: socket.data.clientId,
+    });
     return next();
   }
   
@@ -135,6 +171,7 @@ export function socketAuthMiddleware(socket, next) {
     username: payload.username || payload.email,
     roleId: payload.role_id,
     authenticated: true,
+    authMethod: 'jwt',
   };
   
   if (!socket.data.clientId) {
